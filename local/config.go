@@ -5,7 +5,7 @@ import (
 	"strconv"
 )
 
-const appVersion = "0.6.0"
+const appVersion = "0.7.0"
 
 type Config struct {
 	Addr          string

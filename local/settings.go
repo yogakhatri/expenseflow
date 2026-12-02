@@ -8,7 +8,7 @@ import (
 
 var allowedSettings = map[string]bool{
 	"start_page": true,
-	"theme":      true, "compact_rows": true,
+	"theme":      true, "compact_rows": true, "carryover_enabled": true,
 	"ai_enabled": true, "ai_url": true, "ai_model": true, "ai_unload": true,
 	"backup_schedule": true, "backup_retention_daily": true, "backup_retention_weekly": true,
 }

@@ -21,21 +21,30 @@ func (a *App) handleExport(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
+	whereSQL, args := buildTransactionFilters(r)
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="expenseflow.csv"`)
 	cw := csv.NewWriter(w)
 	defer cw.Flush()
-	_ = cw.Write([]string{"Date", "Amount", "Description", "Category", "Payment", "Account", "Notes"})
-	rows, err := a.db.Query(`SELECT t.transaction_date,t.amount_paise,t.description,c.name,p.name,COALESCE(a.name,''),t.notes FROM transactions t JOIN categories c ON c.id=t.category_id JOIN payment_methods p ON p.id=t.payment_method_id LEFT JOIN accounts a ON a.id=t.account_id ORDER BY t.transaction_date,t.id`)
+	_ = cw.Write([]string{"Date", "Amount", "Kind", "Description", "Category", "Payment", "Account", "To Account", "Person", "Due Date", "Notes"})
+	query := `SELECT t.transaction_date,t.amount_paise,t.kind,t.description,c.name,p.name,COALESCE(a.name,''),COALESCE(ta.name,''),COALESCE(co.name,''),COALESCE(t.due_date,''),t.notes
+		FROM transactions t
+		JOIN categories c ON c.id=t.category_id
+		JOIN payment_methods p ON p.id=t.payment_method_id
+		LEFT JOIN accounts a ON a.id=t.account_id
+		LEFT JOIN accounts ta ON ta.id=t.to_account_id
+		LEFT JOIN contacts co ON co.id=t.contact_id
+		WHERE ` + whereSQL + ` ORDER BY t.transaction_date,t.id`
+	rows, err := a.db.Query(query, args...)
 	if err != nil {
 		return
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var date, desc, cat, pay, acct, notes string
+		var date, kind, desc, cat, pay, acct, toAcct, person, due, notes string
 		var paise int64
-		if rows.Scan(&date, &paise, &desc, &cat, &pay, &acct, &notes) == nil {
-			_ = cw.Write([]string{date, formatPaiseDecimal(paise), csvSafe(desc), csvSafe(cat), csvSafe(pay), csvSafe(acct), csvSafe(notes)})
+		if rows.Scan(&date, &paise, &kind, &desc, &cat, &pay, &acct, &toAcct, &person, &due, &notes) == nil {
+			_ = cw.Write([]string{date, formatPaiseDecimal(paise), csvSafe(kind), csvSafe(desc), csvSafe(cat), csvSafe(pay), csvSafe(acct), csvSafe(toAcct), csvSafe(person), due, csvSafe(notes)})
 		}
 	}
 }
@@ -78,14 +87,16 @@ func (a *App) handleImport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	cats, _ := a.lookupNames("categories")
-	pays, _ := a.lookupNames("payment_methods")
-	accounts, _ := a.lookupNames("accounts")
-	other := cats["other"]
-	cash := pays["cash"]
+	cats, _ := a.loadLookupTable("categories")
+	pays, _ := a.loadLookupTable("payment_methods")
+	accounts, _ := a.loadLookupTable("accounts")
+	contacts, _ := a.loadLookupTable("contacts")
+	other := cats.ids["other"]
+	cash := pays.ids["cash"]
 	var defaultAcct *int64
-	if x := accounts["cash"]; x > 0 {
-		defaultAcct = &x
+	if x := accounts.ids["cash"]; x > 0 {
+		v := x
+		defaultAcct = &v
 	}
 	items := []TransactionInput{}
 	warnings := []string{}
@@ -107,24 +118,55 @@ func (a *App) handleImport(w http.ResponseWriter, r *http.Request) {
 			warnings = append(warnings, fmt.Sprintf("Row %d invalid date", i+2))
 			continue
 		}
-		cat := cats[normalize(get("category"))]
+		kind := normalizeKind(get("kind"))
+		if _, ok := validKind(kind); !ok {
+			kind = "expense"
+		}
+		cat := cats.ids[normalize(get("category"))]
 		if cat == 0 {
 			cat = other
 			warnings = append(warnings, fmt.Sprintf("Row %d unknown category; set to Other", i+2))
 		}
-		pay := pays[normalizePaymentAlias(get("payment"))]
+		pay := pays.ids[normalizePaymentAlias(get("payment"))]
 		if pay == 0 {
 			pay = cash
 			warnings = append(warnings, fmt.Sprintf("Row %d unknown payment; set to Cash", i+2))
 		}
-		acct := defaultAcct
+		acct := pays.defaultAccount[pay]
+		if acct == nil {
+			acct = defaultAcct
+		}
 		if s := get("account"); s != "" {
-			if id := accounts[normalize(s)]; id > 0 {
+			if id := accounts.ids[normalize(s)]; id > 0 {
 				v := id
 				acct = &v
 			}
 		}
-		items = append(items, TransactionInput{AmountPaise: paise, Description: get("description"), CategoryID: cat, PaymentMethodID: pay, AccountID: acct, TransactionDate: date, Notes: get("notes"), RawInput: strings.Join(row, ","), Source: "csv"})
+		var toAcct *int64
+		if s := get("to account"); s != "" {
+			if id := accounts.ids[normalize(s)]; id > 0 {
+				v := id
+				toAcct = &v
+			}
+		}
+		var contactID *int64
+		person := get("person")
+		if person != "" {
+			if id := contacts.ids[normalize(person)]; id > 0 {
+				v := id
+				contactID = &v
+			}
+		}
+		due := get("due date")
+		if !validateDate(due) {
+			due = ""
+		}
+		items = append(items, TransactionInput{
+			AmountPaise: paise, Description: get("description"), Kind: kind,
+			CategoryID: cat, PaymentMethodID: pay, AccountID: acct, ToAccountID: toAcct,
+			ContactID: contactID, ContactName: person, DueDate: due,
+			TransactionDate: date, Notes: get("notes"), RawInput: strings.Join(row, ","), Source: "csv",
+		})
 	}
 	writeJSON(w, 200, map[string]any{"items": items, "warnings": warnings, "preview_only": true})
 }

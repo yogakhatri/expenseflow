@@ -136,7 +136,7 @@ func TestRestoreMigratesBeforeReplacingDatabase(t *testing.T) {
 	if response.Code != 200 {
 		t.Fatalf("restore: %s", response.Body)
 	}
-	if version := app.currentSchemaVersion(); version != 7 {
+	if version := app.currentSchemaVersion(); version != 8 {
 		t.Fatalf("restored schema=%d", version)
 	}
 	var description string
@@ -167,7 +167,7 @@ func TestFailedRestoreMigrationPreservesLiveDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "008_broken.sql"), []byte("INVALID SQL"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "009_broken.sql"), []byte("INVALID SQL"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	app.cfg.MigrationDir = dir

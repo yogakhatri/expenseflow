@@ -1,8 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -93,16 +91,6 @@ func formatPaiseDecimal(p int64) string {
 
 func normalize(s string) string {
 	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), " ")
-}
-
-func fingerprint(in TransactionInput) string {
-	account := int64(0)
-	if in.AccountID != nil {
-		account = *in.AccountID
-	}
-	raw := fmt.Sprintf("%s|%d|%s|%d|%d", in.TransactionDate, in.AmountPaise, normalize(in.Description), in.PaymentMethodID, account)
-	sum := sha256.Sum256([]byte(raw))
-	return hex.EncodeToString(sum[:])
 }
 
 func validateDate(s string) bool {

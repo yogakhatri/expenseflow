@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
+	"strings"
 )
 
 func (a *App) handlePending(w http.ResponseWriter, r *http.Request) {
@@ -66,4 +68,23 @@ func (a *App) handlePending(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+func (a *App) handlePendingByID(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	id, err := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/api/pending/"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, 400, "Invalid ID")
+		return
+	}
+	a.writeMu.Lock()
+	defer a.writeMu.Unlock()
+	if _, err := a.db.Exec(`DELETE FROM pending_entries WHERE id=?`, id); err != nil {
+		writeError(w, 500, "Could not delete pending entry")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
 }

@@ -40,9 +40,14 @@ func (a *App) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "Could not load payment methods")
 		return
 	}
-	accounts, err := a.lookupItems("accounts")
+	accounts, err := a.accountItems()
 	if err != nil {
 		writeError(w, 500, "Could not load accounts")
+		return
+	}
+	contacts, err := a.contactItems()
+	if err != nil {
+		writeError(w, 500, "Could not load contacts")
 		return
 	}
 
@@ -54,5 +59,6 @@ func (a *App) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"categories":     categories,
 		"payments":       payments,
 		"accounts":       accounts,
+		"contacts":       contacts,
 	})
 }

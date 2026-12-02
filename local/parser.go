@@ -2,32 +2,99 @@ package main
 
 import (
 	"bufio"
+	"database/sql"
 	"fmt"
 	"strings"
 	"time"
 )
 
+type lookupTable struct {
+	ids            map[string]int64
+	names          map[int64]string
+	defaultAccount map[int64]*int64
+}
+
+func (a *App) loadLookupTable(table string) (lookupTable, error) {
+	allowed := map[string]bool{"categories": true, "payment_methods": true, "accounts": true, "contacts": true}
+	if !allowed[table] {
+		return lookupTable{}, fmt.Errorf("invalid lookup")
+	}
+	query := "SELECT id,name FROM " + table + " WHERE enabled=1"
+	if table == "payment_methods" {
+		query = "SELECT id,name,default_account_id FROM payment_methods WHERE enabled=1"
+	}
+	rows, err := a.db.Query(query)
+	if err != nil {
+		return lookupTable{}, err
+	}
+	defer rows.Close()
+	out := lookupTable{
+		ids:            map[string]int64{},
+		names:          map[int64]string{},
+		defaultAccount: map[int64]*int64{},
+	}
+	for rows.Next() {
+		var id int64
+		var name string
+		if table == "payment_methods" {
+			var def sql.NullInt64
+			if err := rows.Scan(&id, &name, &def); err != nil {
+				return out, err
+			}
+			if def.Valid {
+				v := def.Int64
+				out.defaultAccount[id] = &v
+			}
+		} else if err := rows.Scan(&id, &name); err != nil {
+			return out, err
+		}
+		out.ids[normalize(name)] = id
+		out.names[id] = name
+	}
+	return out, rows.Err()
+}
+
+func looksLikeCardBillPayment(desc string) bool {
+	d := normalize(desc)
+	for _, phrase := range []string{"credit card bill", "cc bill", "cc payment", "card bill", "card payment", "credit card payment"} {
+		if strings.Contains(d, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) parseComma(text, localDate string) ([]PreviewItem, error) {
 	if strings.TrimSpace(text) == "" {
 		return nil, fmt.Errorf("input is empty")
 	}
-	cats, err := a.lookupNames("categories")
+	cats, err := a.loadLookupTable("categories")
 	if err != nil {
 		return nil, err
 	}
-	pays, err := a.lookupNames("payment_methods")
+	pays, err := a.loadLookupTable("payment_methods")
 	if err != nil {
 		return nil, err
 	}
-	accounts, err := a.lookupNames("accounts")
+	accounts, err := a.loadLookupTable("accounts")
 	if err != nil {
 		return nil, err
 	}
-	otherID := cats["other"]
-	defaultPay := pays["cash"]
-	var defaultAccount *int64
-	if id := accounts["cash"]; id > 0 {
-		defaultAccount = &id
+	contacts, err := a.loadLookupTable("contacts")
+	if err != nil {
+		return nil, err
+	}
+
+	otherID := cats.ids["other"]
+	otherName := cats.names[otherID]
+	if otherName == "" {
+		otherName = "Other"
+	}
+	defaultPay := pays.ids["cash"]
+	var fallbackAccount *int64
+	if id := accounts.ids["cash"]; id > 0 {
+		v := id
+		fallbackAccount = &v
 	}
 
 	var out []PreviewItem
@@ -41,8 +108,8 @@ func (a *App) parseComma(text, localDate string) ([]PreviewItem, error) {
 			continue
 		}
 		parts := strings.Split(line, ",")
-		if len(parts) < 3 || len(parts) > 5 {
-			return nil, fmt.Errorf("line %d must be amount, description, payment[, date, category]", lineNo)
+		if len(parts) < 3 || len(parts) > 6 {
+			return nil, fmt.Errorf("line %d must be amount, description, payment[, date, category, account]", lineNo)
 		}
 		paise, err := parseAmountPaise(parts[0])
 		if err != nil || paise <= 0 {
@@ -52,16 +119,56 @@ func (a *App) parseComma(text, localDate string) ([]PreviewItem, error) {
 		if desc == "" {
 			return nil, fmt.Errorf("line %d has empty description", lineNo)
 		}
-		payName := strings.ToLower(strings.TrimSpace(parts[2]))
-		payName = normalizePaymentAlias(payName)
-		payID := pays[payName]
+
+		token3 := normalize(parts[2])
+		kind := "expense"
 		needsReview := false
 		warning := ""
-		if payID == 0 {
-			payID = defaultPay
+
+		payID := defaultPay
+		switch token3 {
+		case "transfer", "bill", "cc bill", "cc payment":
+			kind = "transfer"
+			payID = pays.ids["bank transfer"]
+			if payID == 0 {
+				payID = defaultPay
+			}
 			needsReview = true
-			warning = "Unknown payment method; defaulted to Cash"
+			warning = "Verify source and destination accounts for transfer"
+		case "lend", "lent", "loan":
+			kind = "lend"
+			payID = pays.ids["upi"]
+			if payID == 0 {
+				payID = defaultPay
+			}
+			needsReview = true
+			warning = "Verify person and account for lending"
+		case "borrow", "borrowed":
+			kind = "borrow"
+			payID = pays.ids["upi"]
+			if payID == 0 {
+				payID = defaultPay
+			}
+			needsReview = true
+			warning = "Verify person and account for borrowing"
+		case "repay_in", "got back":
+			kind = "repay_in"
+			needsReview = true
+		case "repay_out", "pay back":
+			kind = "repay_out"
+			needsReview = true
+		case "refund":
+			kind = "refund"
+		default:
+			payName := normalizePaymentAlias(token3)
+			payID = pays.ids[payName]
+			if payID == 0 {
+				payID = defaultPay
+				needsReview = true
+				warning = "Unknown payment method; defaulted to Cash"
+			}
 		}
+
 		date := localDate
 		if len(parts) >= 4 && strings.TrimSpace(parts[3]) != "" {
 			date = strings.TrimSpace(parts[3])
@@ -69,23 +176,70 @@ func (a *App) parseComma(text, localDate string) ([]PreviewItem, error) {
 				return nil, fmt.Errorf("line %d has invalid date", lineNo)
 			}
 		}
+
 		catID := otherID
-		catName := "Other"
-		if len(parts) == 5 && strings.TrimSpace(parts[4]) != "" {
+		catName := otherName
+		if len(parts) >= 5 && strings.TrimSpace(parts[4]) != "" {
 			name := normalize(strings.TrimSpace(parts[4]))
-			if id := cats[name]; id > 0 {
-				catID, catName = id, titleName(name)
+			if id := cats.ids[name]; id > 0 {
+				catID, catName = id, cats.names[id]
 			} else {
 				needsReview = true
-				warning = strings.TrimSpace(warning + "; Unknown category; defaulted to Other")
+				warning = joinWarning(warning, "Unknown category; defaulted to Other")
 			}
-		} else if id, name := a.categoryFromRules(desc); id > 0 {
-			catID, catName = id, name
+		} else if kind == "expense" || kind == "refund" {
+			if id, name := a.categoryFromRules(desc); id > 0 {
+				catID, catName = id, name
+			}
 		}
+
+		acctID := pays.defaultAccount[payID]
+		if acctID == nil {
+			acctID = fallbackAccount
+		}
+		if len(parts) == 6 && strings.TrimSpace(parts[5]) != "" {
+			if id := accounts.ids[normalize(parts[5])]; id > 0 {
+				v := id
+				acctID = &v
+			} else {
+				needsReview = true
+				warning = joinWarning(warning, "Unknown account")
+			}
+		}
+
+		var contactID *int64
+		contactName := ""
+		if kind == "lend" || kind == "borrow" || kind == "repay_in" || kind == "repay_out" {
+			if cid := contacts.ids[normalize(desc)]; cid > 0 {
+				v := cid
+				contactID = &v
+				contactName = contacts.names[cid]
+			} else {
+				contactName = desc
+			}
+		}
+
+		if kind == "expense" && looksLikeCardBillPayment(desc) {
+			needsReview = true
+			warning = joinWarning(warning, "Looks like a credit card bill payment. Switch Type to Transfer to avoid double counting")
+		}
+
 		out = append(out, PreviewItem{
-			AmountPaise: paise, Description: desc, CategoryID: catID, CategoryName: catName,
-			PaymentMethodID: payID, PaymentName: lookupDisplay(pays, payID), AccountID: defaultAccount,
-			TransactionDate: date, RawInput: line, Source: "comma", NeedsReview: needsReview, Warning: strings.Trim(warning, "; "),
+			AmountPaise:       paise,
+			Description:       desc,
+			Kind:              kind,
+			CategoryID:        catID,
+			CategoryName:      catName,
+			PaymentMethodID:   payID,
+			PaymentMethodName: pays.names[payID],
+			AccountID:         acctID,
+			ContactID:         contactID,
+			ContactName:       contactName,
+			TransactionDate:   date,
+			RawInput:          line,
+			Source:            "comma",
+			NeedsReview:       needsReview,
+			Warning:           warning,
 		})
 	}
 	if err := s.Err(); err != nil {
@@ -100,56 +254,15 @@ func (a *App) parseComma(text, localDate string) ([]PreviewItem, error) {
 func normalizePaymentAlias(s string) string {
 	s = normalize(s)
 	switch s {
-	case "card", "credit", "creditcard", "credit card":
+	case "card", "credit", "creditcard", "credit card", "cc":
 		return "credit card"
 	case "debit", "debitcard", "debit card":
 		return "debit card"
-	case "bank", "transfer", "bank transfer":
+	case "bank", "transfer", "bank transfer", "neft", "imps":
 		return "bank transfer"
 	default:
 		return s
 	}
-}
-
-func titleName(s string) string {
-	words := strings.Fields(s)
-	for i := range words {
-		if len(words[i]) > 0 {
-			words[i] = strings.ToUpper(words[i][:1]) + words[i][1:]
-		}
-	}
-	return strings.Join(words, " ")
-}
-
-func lookupDisplay(m map[string]int64, id int64) string {
-	for name, v := range m {
-		if v == id {
-			return titleName(name)
-		}
-	}
-	return ""
-}
-
-func (a *App) lookupNames(table string) (map[string]int64, error) {
-	allowed := map[string]bool{"categories": true, "payment_methods": true, "accounts": true}
-	if !allowed[table] {
-		return nil, fmt.Errorf("invalid lookup")
-	}
-	rows, err := a.db.Query("SELECT id,name FROM " + table + " WHERE enabled=1")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]int64{}
-	for rows.Next() {
-		var id int64
-		var name string
-		if err := rows.Scan(&id, &name); err != nil {
-			return nil, err
-		}
-		out[normalize(name)] = id
-	}
-	return out, rows.Err()
 }
 
 func (a *App) categoryFromRules(desc string) (int64, string) {

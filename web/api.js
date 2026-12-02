@@ -1,14 +1,31 @@
-const BOOTSTRAP_CACHE_KEY = 'expenseflow.bootstrap.v2';
+const BOOTSTRAP_CACHE_KEY = 'expenseflow.bootstrap.v3';
+const mutationListeners = new Set();
+
+export function onApiMutate(fn) {
+  mutationListeners.add(fn);
+  return () => mutationListeners.delete(fn);
+}
+
+export function clearBootstrapCache() {
+  localStorage.removeItem(BOOTSTRAP_CACHE_KEY);
+}
+
+export function getBootstrapCacheKey() {
+  return BOOTSTRAP_CACHE_KEY;
+}
 
 export function localDate() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-function invalidateBootstrapOnMutation(path, method) {
+function notifyMutation(path, method) {
   if (method === 'GET' || method === 'HEAD') return;
-  if (/^\/api\/(settings|categories|payment-methods|accounts)(?:\/|$)/.test(path)) {
+  if (/^\/api\/(settings|categories|payment-methods|accounts|contacts)(?:\/|$)/.test(path)) {
     localStorage.removeItem(BOOTSTRAP_CACHE_KEY);
+  }
+  for (const fn of mutationListeners) {
+    try { fn(path, method); } catch { /* ignore listener errors */ }
   }
 }
 
@@ -41,6 +58,6 @@ export async function api(path, options = {}) {
       data,
     });
   }
-  invalidateBootstrapOnMutation(path, method);
+  notifyMutation(path, method);
   return data;
 }
