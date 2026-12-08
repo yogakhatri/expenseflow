@@ -6,7 +6,7 @@ RUN go mod download
 COPY local ./local
 RUN CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" -o /out/expenseflow ./local
 
-FROM alpine:3.24
+FROM alpine:3.25
 RUN addgroup -S expenseflow && adduser -S -G expenseflow expenseflow \
     && mkdir -p /app/data/backups /app/web /app/db/migrations \
     && chown -R expenseflow:expenseflow /app
